@@ -1,0 +1,121 @@
+name: Release CLX TouchDesigner Plugins
+
+# Builds the CLX DAT/CHOP operators for macOS (universal .plugin bundles) and
+# Windows (.dll) with CMake — no package manager, msgpack11 is vendored. On a
+# v* tag the per-platform zips are published to the clockworks-downloads bucket
+# (both a versioned object and a stable "-latest" object the Clockworks Hub
+# download button points at) and attached to the GitHub release.
+
+'on':
+  push:
+    branches: ["main"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    name: macOS (universal .plugin)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure & build (Release, universal)
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release
+
+      - name: Package
+        run: |
+          set -eux
+          mkdir -p CLX-TD-macos
+          cp -R build/CLXDat.plugin build/CLXChop.plugin CLX-TD-macos/
+          cp README.md LICENSE CLX-TD-macos/
+          # ditto produces a correct macOS bundle archive.
+          ditto -c -k --sequesterRsrc --keepParent CLX-TD-macos CLX-TD-macos.zip
+          ls -l CLX-TD-macos.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CLX-TD-macos
+          path: CLX-TD-macos.zip
+
+      - name: Upload versioned build to B2
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: yamatt/backblaze-b2-upload-action@v7
+        with:
+          key_id: ${{ secrets.B2_KEY_ID }}
+          application_key: ${{ secrets.B2_APPLICATION_KEY }}
+          bucket_name: ${{ secrets.B2_BUCKET_NAME }}
+          file_path: CLX-TD-macos.zip
+          remote_path: plugins/clx-td-macos-${{ github.ref_name }}.zip
+
+      - name: Upload latest build to B2
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: yamatt/backblaze-b2-upload-action@v7
+        with:
+          key_id: ${{ secrets.B2_KEY_ID }}
+          application_key: ${{ secrets.B2_APPLICATION_KEY }}
+          bucket_name: ${{ secrets.B2_BUCKET_NAME }}
+          file_path: CLX-TD-macos.zip
+          remote_path: plugins/clx-td-macos-latest.zip
+
+      - name: Attach to GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: CLX-TD-macos.zip
+
+  windows:
+    name: Windows (.dll)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure & build (Release)
+        run: |
+          cmake -B build -A x64
+          cmake --build build --config Release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force CLX-TD-windows | Out-Null
+          Copy-Item build/Release/CLXDat.dll,build/Release/CLXChop.dll CLX-TD-windows/
+          Copy-Item README.md,LICENSE CLX-TD-windows/
+          Compress-Archive -Path CLX-TD-windows -DestinationPath CLX-TD-windows.zip -Force
+          Get-Item CLX-TD-windows.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CLX-TD-windows
+          path: CLX-TD-windows.zip
+
+      - name: Upload versioned build to B2
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: yamatt/backblaze-b2-upload-action@v7
+        with:
+          key_id: ${{ secrets.B2_KEY_ID }}
+          application_key: ${{ secrets.B2_APPLICATION_KEY }}
+          bucket_name: ${{ secrets.B2_BUCKET_NAME }}
+          file_path: CLX-TD-windows.zip
+          remote_path: plugins/clx-td-windows-${{ github.ref_name }}.zip
+
+      - name: Upload latest build to B2
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: yamatt/backblaze-b2-upload-action@v7
+        with:
+          key_id: ${{ secrets.B2_KEY_ID }}
+          application_key: ${{ secrets.B2_APPLICATION_KEY }}
+          bucket_name: ${{ secrets.B2_BUCKET_NAME }}
+          file_path: CLX-TD-windows.zip
+          remote_path: plugins/clx-td-windows-latest.zip
+
+      - name: Attach to GitHub release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: CLX-TD-windows.zip
