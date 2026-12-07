@@ -1,9 +1,10 @@
 cmake_minimum_required(VERSION 3.20)
 project(CLX-TD VERSION 1.0.0 LANGUAGES CXX)
 
-# CLX TouchDesigner plugins: two custom operators built from a shared core.
+# CLX TouchDesigner plugins: three custom operators built from a shared core.
 #   - CLXDat  (DAT `Clx`)          — UDP receiver + decoded table
 #   - CLXChop (CHOP `Clxchannels`) — control/deck values as CHOP channels
+#   - CLXTop  (TOP `Clxwaveform`)  — one deck's waveform as a texture
 # Windows builds .dll files; macOS builds universal .plugin bundles. No package
 # manager is required — msgpack11 is vendored under third_party/.
 
@@ -26,6 +27,7 @@ set(MSGPACK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/msgpack11")
 # layout is identical when the CHOP reads the DAT instance across the boundary.
 set(SHARED_SOURCES
   "${CMAKE_CURRENT_SOURCE_DIR}/src/clx_receiver.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/clx_waveform.cpp"
   "${MSGPACK_DIR}/msgpack11.cpp"
 )
 
@@ -52,3 +54,16 @@ endfunction()
 
 add_td_plugin(CLXDat  "${CMAKE_CURRENT_SOURCE_DIR}/src/clx_dat.cpp")
 add_td_plugin(CLXChop "${CMAKE_CURRENT_SOURCE_DIR}/src/clx_chop.cpp")
+add_td_plugin(CLXTop  "${CMAKE_CURRENT_SOURCE_DIR}/src/clx_top.cpp")
+
+# Tests for the waveform protocol code, which doesn't need TouchDesigner:
+#   ctest --test-dir build -C Release
+# or run clx_tests with a Clockworks .rwf cache file to try a real waveform.
+enable_testing()
+add_executable(clx_tests
+  "${CMAKE_CURRENT_SOURCE_DIR}/tests/clx_tests.cpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/src/clx_waveform.cpp"
+  "${MSGPACK_DIR}/msgpack11.cpp"
+)
+target_include_directories(clx_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src" "${MSGPACK_DIR}")
+add_test(NAME clx_tests COMMAND clx_tests)

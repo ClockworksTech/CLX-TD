@@ -26,6 +26,13 @@ inline bool startup() {
     return WSAStartup(MAKEWORD(2, 2), &data) == 0;
 }
 inline void cleanup() { WSACleanup(); }
+// Lets a blocking recvfrom() return now and then, so the receive thread can
+// send waveform requests and notice it should stop.
+inline void set_recv_timeout(SOCKET s, int ms) {
+    DWORD timeout = (DWORD)ms;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof(timeout));
+}
+inline bool is_timeout(int err) { return err == WSAETIMEDOUT || err == WSAEWOULDBLOCK; }
 }  // namespace clxsock
 
 #else  // POSIX (macOS / Linux)
@@ -35,6 +42,8 @@ inline void cleanup() { WSACleanup(); }
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <unistd.h>
+
+#include <sys/time.h>
 
 #include <cerrno>
 #include <cstring>
@@ -53,6 +62,13 @@ inline int last_error() { return errno; }
 inline int close_socket(SOCKET s) { return ::close(s); }
 inline bool startup() { return true; }  // no-op on POSIX
 inline void cleanup() {}
+inline void set_recv_timeout(SOCKET s, int ms) {
+    timeval timeout{};
+    timeout.tv_sec = ms / 1000;
+    timeout.tv_usec = (ms % 1000) * 1000;
+    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+}
+inline bool is_timeout(int err) { return err == EAGAIN || err == EWOULDBLOCK || err == EINTR; }
 }  // namespace clxsock
 
 #endif

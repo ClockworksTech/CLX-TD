@@ -1,6 +1,6 @@
 name: Release CLX TouchDesigner Plugins
 
-# Builds the CLX DAT/CHOP operators for macOS (universal .plugin bundles) and
+# Builds the CLX DAT/CHOP/TOP operators for macOS (universal .plugin bundles) and
 # Windows (.dll) with CMake — no package manager, msgpack11 is vendored. On a
 # v* tag the per-platform zips are published to the clockworks-downloads bucket
 # (both a versioned object and a stable "-latest" object the Clockworks Hub
@@ -28,11 +28,13 @@ jobs:
         run: |
           cmake -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --config Release
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
       - name: Package
         run: |
           set -eux
           mkdir -p CLX-TD-macos
-          cp -R build/CLXDat.plugin build/CLXChop.plugin CLX-TD-macos/
+          cp -R build/CLXDat.plugin build/CLXChop.plugin build/CLXTop.plugin CLX-TD-macos/
           cp README.md LICENSE CLX-TD-macos/
           ditto -c -k --sequesterRsrc --keepParent CLX-TD-macos CLX-TD-macos.zip
           ls -l CLX-TD-macos.zip
@@ -50,11 +52,13 @@ jobs:
         run: |
           cmake -B build -A x64
           cmake --build build --config Release
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force CLX-TD-windows | Out-Null
-          Copy-Item build/Release/CLXDat.dll,build/Release/CLXChop.dll CLX-TD-windows/
+          Copy-Item build/Release/CLXDat.dll,build/Release/CLXChop.dll,build/Release/CLXTop.dll CLX-TD-windows/
           Copy-Item README.md,LICENSE CLX-TD-windows/
           Compress-Archive -Path CLX-TD-windows -DestinationPath CLX-TD-windows.zip -Force
           Get-Item CLX-TD-windows.zip

@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <cstring>
+#include <vector>
 
 static std::string ip2Broadcast(const std::string& ip) {
     size_t pos = ip.find_last_of('.');
@@ -31,6 +32,12 @@ void ClxReceiver::execute(DAT_Output* output, const OP_Inputs* inputs, void* res
 
     if (strcmp(inputs->getParString("Ip"), m_ip.c_str()) != 0) {
         m_ip = inputs->getParString("Ip");
+    }
+
+    // Like the IP, a new port takes effect on the next Reconnect.
+    int port = inputs->getParInt("Port");
+    if (port > 0 && port <= 65535) {
+        m_port = (uint32_t)port;
     }
 
     if (strlen(inputs->getParString("Ipfilter")) > 0) {
@@ -279,6 +286,8 @@ void ClxReceiver::connect() {
         }
     }
 
+    clxsock::set_recv_timeout(m_Socket, 250);
+
     m_Connected = true;
 
     std::string broadcast_ip = ip2Broadcast(m_ip);
@@ -288,9 +297,21 @@ void ClxReceiver::connect() {
     broadcast_addr.sin_port = htons(7000);
     inet_pton(AF_INET, broadcast_ip.c_str(), &broadcast_addr.sin_addr);
 
+    // The join asks senders to resend every deck's metadata, which is what
+    // names the tracks (and so their waveforms) for a receiver that just started.
     const char joinPacket[1] = {0x9};
     sendto(m_Socket, joinPacket, 1, 0, (sockaddr*)&broadcast_addr, sizeof(broadcast_addr));
+    // A broadcast doesn't reach a sender on this machine (macOS), so listening
+    // on loopback or every interface also asks 127.0.0.1 directly.
+    if (m_ip.rfind("127.", 0) == 0 || m_ip == "0.0.0.0") {
+        sockaddr_in local_addr = broadcast_addr;
+        inet_pton(AF_INET, "127.0.0.1", &local_addr.sin_addr);
+        sendto(m_Socket, joinPacket, 1, 0, (sockaddr*)&local_addr, sizeof(local_addr));
+    }
 
+    // Set before the thread starts, so a disconnect() straight after this
+    // can't miss it and leave the thread running.
+    m_Running = true;
     m_Thread = std::thread(&ClxReceiver::runThread, this);
 }
 
@@ -315,21 +336,33 @@ void ClxReceiver::disconnect() {
 }
 
 void ClxReceiver::runThread() {
-    m_Running = true;
-
     struct sockaddr_in SenderAddr;
     socklen_t SenderAddrSize = sizeof(SenderAddr);
 
     msgpack11::MsgPack msgpack;
     Deck_t deck;
     Meta_t meta;
+    auto lastRequestCheck = std::chrono::steady_clock::time_point{};
 
     while (m_Running) {
         char buffer[4096] = {0};
+        SenderAddrSize = sizeof(SenderAddr);
         int res = (int)recvfrom(m_Socket, buffer, 4096, 0, (sockaddr*)&SenderAddr, &SenderAddrSize);
 
+        auto now = std::chrono::steady_clock::now();
+        if (now - lastRequestCheck >= std::chrono::milliseconds(100)) {
+            lastRequestCheck = now;
+            sendWaveformRequests();
+        }
+
         if (res == SOCKET_ERROR) {
-            m_warningState = std::string("Error Receiving: ") + std::to_string(clxsock::last_error());
+            int error = clxsock::last_error();
+            if (!clxsock::is_timeout(error)) {
+                m_warningState = std::string("Error Receiving: ") + std::to_string(error);
+            }
+            continue;
+        }
+        if (res <= 0) {
             continue;
         }
 
@@ -384,6 +417,7 @@ void ClxReceiver::runThread() {
                     break;
                 }
                 meta = Meta_t::fromMsgPack(msgpack);
+                handleMeta(meta, SenderAddr);
 
                 if (meta.deck == 1) {
                     std::lock_guard<std::mutex> lock(m_Mutex);
@@ -410,6 +444,12 @@ void ClxReceiver::runThread() {
                 auto event = Event_t::fromMsgPack(msgpack);
                 std::lock_guard<std::mutex> lock(m_Mutex);
                 m_Events[event.event] = event.value;
+                break;
+            }
+
+            case 5: {
+                handleBinary(reinterpret_cast<const uint8_t*>(buffer) + 1, res - 1, SenderAddr);
+                break;
             }
         }
     }
@@ -449,4 +489,143 @@ Control_t ClxReceiver::getControl() {
 bool ClxReceiver::isConnected() {
     std::lock_guard<std::mutex> lock(m_Mutex);
     return m_Connected;
+}
+
+// ---------------------------------------------------------------- waveforms
+
+void ClxReceiver::handleMeta(const Meta_t& meta, const sockaddr_in& sender) {
+    if (meta.deck < 1 || meta.deck > kDecks)
+        return;
+    std::string hash = clx::trackHash(meta.title);
+    std::lock_guard<std::mutex> lock(m_Mutex);
+    DeckTrack& track = m_Tracks[meta.deck - 1];
+    track.source = sender;
+    track.hasSource = true;
+    if (hash != track.hash) {
+        track.hash = hash;
+        track.requests = 0;
+        track.nextRequest = std::chrono::steady_clock::now();
+        track.version = ++m_VersionCounter;
+    }
+}
+
+void ClxReceiver::handleBinary(const uint8_t* data, int size, const sockaddr_in& sender) {
+    clx::Fragment fragment;
+    if (size <= 0 || !clx::decodeFragment(data, (size_t)size, fragment))
+        return;
+    if (fragment.type != "waveform")
+        return;  // beat grids, cues, leader, chat: not used here
+
+    char ip[INET_ADDRSTRLEN] = {0};
+    inet_ntop(AF_INET, &sender.sin_addr, ip, INET_ADDRSTRLEN);
+    int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now().time_since_epoch())
+                      .count();
+    std::vector<uint8_t> payload;
+    if (!m_Reassembler.add(ip, fragment, now, payload))
+        return;
+
+    clx::WaveformPayload decoded;
+    if (!clx::decodeWaveformPayload(payload, decoded)) {
+        m_warningState = "Received a waveform that didn't decode";
+        return;
+    }
+    {
+        // A later, lower-resolution or duplicate transmission mustn't replace
+        // a waveform we have, unless the sender says it does.
+        std::lock_guard<std::mutex> lock(m_Mutex);
+        if (!decoded.replace && m_Waveforms.count(decoded.hash))
+            return;
+    }
+    auto waveform = std::make_shared<clx::Waveform>();
+    if (!clx::parseRwf(decoded.data, *waveform)) {
+        m_warningState = "Received a waveform that didn't parse";
+        return;
+    }
+    waveform->hash = decoded.hash;
+
+    std::lock_guard<std::mutex> lock(m_Mutex);
+    m_Waveforms[decoded.hash] = std::move(waveform);
+    // Keep the ones on a deck; forget the rest once there are too many.
+    if (m_Waveforms.size() > kMaxWaveforms) {
+        for (auto it = m_Waveforms.begin(); it != m_Waveforms.end();) {
+            bool loaded = false;
+            for (const DeckTrack& track : m_Tracks)
+                loaded |= track.hash == it->first;
+            if (!loaded && it->first != decoded.hash)
+                it = m_Waveforms.erase(it);
+            else
+                ++it;
+        }
+    }
+    bumpVersions(decoded.hash);
+}
+
+// Called with m_Mutex held.
+void ClxReceiver::bumpVersions(const std::string& hash) {
+    for (DeckTrack& track : m_Tracks) {
+        if (!hash.empty() && track.hash == hash)
+            track.version = ++m_VersionCounter;
+    }
+}
+
+void ClxReceiver::sendWaveformRequests() {
+    struct Request {
+        sockaddr_in to;
+        uint8_t deck;
+    };
+    std::vector<Request> requests;
+    {
+        std::lock_guard<std::mutex> lock(m_Mutex);
+        auto now = std::chrono::steady_clock::now();
+        for (int i = 0; i < kDecks; i++) {
+            DeckTrack& track = m_Tracks[i];
+            if (track.hash.empty() || !track.hasSource || track.requests >= kMaxWaveformRequests ||
+                now < track.nextRequest || m_Waveforms.count(track.hash))
+                continue;
+            track.requests++;
+            track.nextRequest = now + std::chrono::milliseconds(kWaveformRequestIntervalMs);
+            requests.push_back({track.source, (uint8_t)(i + 1)});
+        }
+    }
+    for (Request& request : requests) {
+        const char packet[2] = {0x03, (char)request.deck};
+        for (uint16_t port : {(uint16_t)7000, (uint16_t)m_port}) {
+            request.to.sin_port = htons(port);
+            sendto(m_Socket, packet, 2, 0, (sockaddr*)&request.to, sizeof(request.to));
+        }
+    }
+}
+
+uint64_t ClxReceiver::getWaveformVersion(int deck) {
+    if (deck < 1 || deck > kDecks)
+        return 0;
+    std::lock_guard<std::mutex> lock(m_Mutex);
+    return m_Tracks[deck - 1].version;
+}
+
+bool ClxReceiver::getWaveform(int deck, clx::Waveform& out) {
+    if (deck < 1 || deck > kDecks)
+        return false;
+    std::lock_guard<std::mutex> lock(m_Mutex);
+    auto it = m_Waveforms.find(m_Tracks[deck - 1].hash);
+    if (it == m_Waveforms.end())
+        return false;
+    out = *it->second;
+    return true;
+}
+
+std::string ClxReceiver::getTrackHash(int deck) {
+    if (deck < 1 || deck > kDecks)
+        return std::string();
+    std::lock_guard<std::mutex> lock(m_Mutex);
+    return m_Tracks[deck - 1].hash;
+}
+
+void ClxReceiver::requestWaveform(int deck) {
+    if (deck < 1 || deck > kDecks)
+        return;
+    std::lock_guard<std::mutex> lock(m_Mutex);
+    m_Tracks[deck - 1].requests = 0;
+    m_Tracks[deck - 1].nextRequest = std::chrono::steady_clock::now();
 }

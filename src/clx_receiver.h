@@ -1,18 +1,22 @@
-// CLX receiver — the shared core behind both CLX operators.
+// CLX receiver — the shared core behind all three CLX operators.
 //
 // `ClxReceiver` is the DAT operator (`Clx`): it listens on a UDP socket for the
 // CLX stream a Clockworks sender broadcasts, decodes the MessagePack packets,
-// and exposes the latest per-deck state as a table. The CHOP operator
-// (`ClxChannels`, see clx_chop.h) reads a ClxReceiver instance's accessors, so
-// both plugins compile this same translation unit to guarantee an identical
-// object layout across the DAT/CHOP boundary.
+// and exposes the latest per-deck state as a table. The CHOP (`ClxChannels`,
+// clx_chop.h) and TOP (`ClxWaveformTop`, clx_top.h) read a ClxReceiver
+// instance's accessors, so every plugin compiles this same translation unit to
+// guarantee an identical object layout across the plugin boundary.
 #pragma once
 
 #include "socket_compat.h"
 
 #include "TouchDesigner/DAT_CPlusPlusBase.h"
 
+#include "clx_waveform.h"
+
 #include <atomic>
+#include <chrono>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -66,7 +70,9 @@ struct Meta {
         meta.title = msg["Title"].string_value();
         meta.artist = msg["Artist"].string_value();
         meta.album = msg["Album"].string_value();
-        meta.filepath = msg["Filepath"].string_value();
+        // The Viewer and Clockworks Server send FilePath.
+        meta.filepath = msg["FilePath"].string_value();
+        if (meta.filepath.empty()) meta.filepath = msg["Filepath"].string_value();
         return meta;
     }
 };
@@ -124,13 +130,43 @@ public:
     Control_t getControl();
     bool isConnected();
 
+    // Waveforms, read by the CLX Waveform TOP. The version changes whenever the
+    // deck's track or that track's waveform does (0: no track yet), so a reader
+    // only copies the waveform when it changed.
+    uint64_t getWaveformVersion(int deck);
+    // A copy of the deck's waveform. False while it hasn't arrived.
+    bool getWaveform(int deck, clx::Waveform& out);
+    std::string getTrackHash(int deck);
+    // Asks the deck's sender for its waveform again, restarting the retries.
+    void requestWaveform(int deck);
+
 private:
     void connect();
     void disconnect();
     void runThread();
+    void handleBinary(const uint8_t* data, int size, const sockaddr_in& sender);
+    void handleMeta(const Meta_t& meta, const sockaddr_in& sender);
+    void sendWaveformRequests();
+    void bumpVersions(const std::string& hash);
+
+    static constexpr int kDecks = 4;
+    // Waveforms come only on request: [0x03, deck] to the sender's command
+    // port (a Viewer relaying the stream answers on the CLX port instead).
+    static constexpr int kMaxWaveformRequests = 5;
+    static constexpr int kWaveformRequestIntervalMs = 5000;
+    static constexpr size_t kMaxWaveforms = 16;
+
+    struct DeckTrack {
+        std::string hash;  // trackHash(title); "" without a title
+        sockaddr_in source{};  // who sent the deck's Meta
+        bool hasSource = false;
+        int requests = 0;
+        std::chrono::steady_clock::time_point nextRequest{};
+        uint64_t version = 0;
+    };
 
     std::string m_ip{"127.0.0.1"};
-    uint32_t m_port{3650};
+    std::atomic<uint32_t> m_port{3650};  // read by the receive thread too
     std::string m_filter{""};
     bool m_multicast{false};
 
@@ -157,6 +193,12 @@ private:
     Control_t m_Control{};
 
     std::unordered_map<std::string, uint8_t> m_Events;
+
+    // Guarded by m_Mutex. The reassembler is used by the receive thread only.
+    DeckTrack m_Tracks[kDecks];
+    std::unordered_map<std::string, std::shared_ptr<const clx::Waveform>> m_Waveforms;
+    uint64_t m_VersionCounter{0};
+    clx::Reassembler m_Reassembler;
 
     std::mutex m_Mutex;
 };
