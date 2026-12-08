@@ -36,6 +36,7 @@ jobs:
           mkdir -p CLX-TD-macos
           cp -R build/CLXDat.plugin build/CLXChop.plugin build/CLXTop.plugin CLX-TD-macos/
           cp README.md LICENSE CLX-TD-macos/
+          cp -R example CLX-TD-macos/
           ditto -c -k --sequesterRsrc --keepParent CLX-TD-macos CLX-TD-macos.zip
           ls -l CLX-TD-macos.zip
       - uses: actions/upload-artifact@v4
@@ -60,6 +61,7 @@ jobs:
           New-Item -ItemType Directory -Force CLX-TD-windows | Out-Null
           Copy-Item build/Release/CLXDat.dll,build/Release/CLXChop.dll,build/Release/CLXTop.dll CLX-TD-windows/
           Copy-Item README.md,LICENSE CLX-TD-windows/
+          Copy-Item -Recurse example CLX-TD-windows/
           Compress-Archive -Path CLX-TD-windows -DestinationPath CLX-TD-windows.zip -Force
           Get-Item CLX-TD-windows.zip
       - uses: actions/upload-artifact@v4

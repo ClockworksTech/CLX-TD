@@ -7,6 +7,14 @@
 #include "clx_chop.h"
 
 #include <cassert>
+#include <string>
+
+// Channel names, in the order execute() writes them: the mixer controls, then
+// the same fields for each of the four decks.
+static const char* const kControlNames[] = {"upfader_a", "upfader_b", "crossfader"};
+static const char* const kDeckFields[] = {"velocity", "position", "position2", "normpos", "bpm", "length",
+                                          "eqlow", "eqmid", "eqhigh", "number", "beat"};
+static const int kDeckFieldCount = sizeof(kDeckFields) / sizeof(kDeckFields[0]);
 
 extern "C" {
 
@@ -36,9 +44,20 @@ void ClxChannels::getGeneralInfo(CHOP_GeneralInfo* ginfo, const OP_Inputs* input
 }
 
 bool ClxChannels::getOutputInfo(CHOP_OutputInfo* info, const OP_Inputs* inputs, void* reserved) {
-    info->numChannels = (11 * 4) + 4;
+    info->numChannels = 3 + kDeckFieldCount * 4;
     info->numSamples = 1;
     return true;
+}
+
+void ClxChannels::getChannelName(int32_t index, OP_String* name, const OP_Inputs* inputs, void* reserved) {
+    if (index < 3) {
+        name->setString(kControlNames[index]);
+        return;
+    }
+    int deck = (index - 3) / kDeckFieldCount + 1;
+    int field = (index - 3) % kDeckFieldCount;
+    std::string channel = "deck" + std::to_string(deck) + "_" + kDeckFields[field];
+    name->setString(channel.c_str());
 }
 
 void ClxChannels::execute(CHOP_Output* outputs, const OP_Inputs* inputs, void* reserved) {

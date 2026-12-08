@@ -35,6 +35,18 @@ from the OP Create dialog.
 - **IP Filter** — only accept packets from this sender address (blank = any).
 - **Reconnect** / **Reset** — restart or tear down the socket.
 
+## Channels (CLX Channels CHOP)
+
+The CHOP outputs 47 named channels: the mixer controls, then the same eleven
+fields for each of the four decks.
+
+- `upfader_a`, `upfader_b`, `crossfader`
+- `deck1_velocity`, `deck1_position`, `deck1_position2`, `deck1_normpos`,
+  `deck1_bpm`, `deck1_length`, `deck1_eqlow`, `deck1_eqmid`, `deck1_eqhigh`,
+  `deck1_number`, `deck1_beat`, and the same for `deck2_` to `deck4_`
+
+Reference them by name, e.g. `op('clxchannels1')['deck1_normpos']`.
+
 ## Waveforms (CLX Waveform TOP)
 
 Place one CLX Waveform TOP per deck. When a deck loads a track, the CLX DAT asks
@@ -65,6 +77,19 @@ The TOP shows the whole track. For a playhead or a scrolling view, use the
 CLX Channels CHOP's normalised position (e.g. to drive a Crop or Transform TOP).
 Its Info CHOP has `has_waveform`, `length` (waveform pixels), `duration`
 (seconds) and `colored`.
+
+## Example project
+
+`example/clx_show.toe` (TouchDesigner 2025) is a working network: a CLX DAT,
+CLX Channels CHOP, the track title and BPM, a full-track CLX Waveform TOP, and a
+scrolling waveform drawn by a GLSL TOP from the waveform's *Peak Data* output.
+The shader is `example/waveform_pixel.glsl`, which the `waveform_pixel` Text DAT
+syncs from, so keep the two files together and edit the shader live.
+
+The CLX DAT listens on `127.0.0.1`, for a sender on the same machine. For a
+sender elsewhere on the network, set **IP** to `0.0.0.0` or this machine's
+address, then pulse **Reconnect**. `uZoom` on the GLSL TOP's Vectors page sets
+how much of the track is on screen (0.06 is 6%).
 
 ## Build from source
 
